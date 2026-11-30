@@ -33,4 +33,13 @@ output "test_client_public_ip" {
   value       = aws_instance.test_client.public_ip
 }
 
-
+output "script_settings" {
+  description = "AWS settings used by the Lab 2 scripts."
+  value = {
+    aws_profile      = var.aws_profile
+    aws_region       = var.aws_region
+    asg_name         = aws_autoscaling_group.database.name
+    alarm_name       = aws_cloudwatch_metric_alarm.simulated_load_high.alarm_name
+    target_group_arn = aws_lb_target_group.database.arn
+  }
+}

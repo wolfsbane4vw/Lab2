@@ -3,7 +3,7 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 
-asg_name="${1:-lab2-database}"
+load_script_settings "${1:-}"
 nodes="$(discover_nodes "$asg_name")"
 require_nodes "$nodes" 3
 

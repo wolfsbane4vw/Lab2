@@ -3,25 +3,28 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 
-asg_name="${1:-lab2-database}"
-aws_options=(
-  --profile "${AWS_PROFILE:-taltech}"
-  --region "${AWS_REGION:-${AWS_DEFAULT_REGION:-eu-north-1}}"
-  --no-cli-pager
-)
+load_script_settings "${1:-}"
+
+require_alarm_ok() {
+  local state
+
+  if ! state="$(aws cloudwatch describe-alarms \
+    "${aws_options[@]}" \
+    --alarm-names "$alarm_name" \
+    --query 'MetricAlarms[0].StateValue' \
+    --output text)"; then
+    echo "Could not read the CloudWatch alarm. Scale-in cancelled." >&2
+    return 1
+  fi
+
+  if [[ "$state" != "OK" ]]; then
+    echo "CloudWatch alarm state is ${state:-unknown}. Scale-in requires OK." >&2
+    return 1
+  fi
+}
 
 drain_candidate() {
-  local target_group_arn
   local health
-
-  target_group_arn="$(
-    jq -er '
-      .AutoScalingGroups[0].TargetGroupARNs |
-      if length == 1 then .[0]
-      else error("Expected exactly one ASG target group")
-      end
-    ' <<< "$group"
-  )"
 
   health="$(
     aws elbv2 describe-target-health \
@@ -43,6 +46,7 @@ drain_candidate() {
     return 1
   fi
 
+  require_alarm_ok || return 1
   echo "Draining NLB connections from $candidate_id..."
 
   aws elbv2 deregister-targets \
@@ -64,7 +68,6 @@ drain_candidate() {
 
 stop_candidate() {
   local nodes
-  local candidate_ip
   local attempt
   local remaining_size=$((current_size - 1))
 
@@ -79,6 +82,18 @@ stop_candidate() {
   # Recheck all members after draining, before stopping the database.
   bash "$project_dir/scripts/nodes/check-nodes.sh" \
     cluster "$current_size" "$asg_name"
+
+  if ! require_alarm_ok; then
+    if aws elbv2 register-targets \
+      "${aws_options[@]}" \
+      --target-group-arn "$target_group_arn" \
+      --targets "Id=$candidate_id,Port=3306"; then
+      echo "Re-registered $candidate_id with the load balancer."
+    else
+      echo "Could not re-register $candidate_id. Check the target group." >&2
+    fi
+    return 1
+  fi
 
   echo "Stopping MariaDB on $candidate_id..."
 
@@ -129,6 +144,20 @@ terminate_candidate() {
     return 1
   fi
 
+  if ! require_alarm_ok; then
+    if ssh_node "$candidate_ip" \
+      sudo -n timeout 180 systemctl start mariadb &&
+      aws elbv2 register-targets \
+        "${aws_options[@]}" \
+        --target-group-arn "$target_group_arn" \
+        --targets "Id=$candidate_id,Port=3306"; then
+      echo "Started MariaDB and re-registered $candidate_id."
+    else
+      echo "Could not restore $candidate_id. Check MariaDB and the target group." >&2
+    fi
+    return 1
+  fi
+
   echo "Terminating $candidate_id and reducing capacity to $remaining_size..."
 
   aws autoscaling terminate-instance-in-auto-scaling-group \
@@ -141,10 +170,26 @@ terminate_candidate() {
     "${aws_options[@]}" \
     --instance-ids "$candidate_id"
 
+  local survivors verified_nodes peer_ips survivor_ips
+  survivors="$(discover_nodes "$asg_name")"
+
   bash "$project_dir/scripts/nodes/check-nodes.sh" \
     cluster "$remaining_size" "$asg_name"
 
-  echo "Scale-in completed: $remaining_size healthy members remain."
+  if ! verified_nodes="$(discover_nodes "$asg_name")" ||
+     [[ "$verified_nodes" != "$survivors" ]]; then
+    echo "Membership changed after removal. Skipping peer updates." >&2
+    return 1
+  fi
+
+  peer_ips="$(jq -r 'map(.private_ip) | join(",")' <<< "$survivors")"
+  survivor_ips="$(jq -r '.[].public_ip' <<< "$survivors")"
+
+  while IFS= read -r ip; do
+    refresh_node_peers "$ip" "$peer_ips"
+  done <<< "$survivor_ips"
+
+  echo "Scale-in completed: $remaining_size healthy members remain with refreshed peer lists."
 }
 
 group="$(
@@ -200,6 +245,14 @@ candidate_id="$(
 
 echo "Cluster checks passed."
 echo "Selected scale-in candidate: $candidate_id"
+
+if ! jq -e --arg arn "$target_group_arn" \
+  '.AutoScalingGroups[0].TargetGroupARNs == [$arn]' <<< "$group" > /dev/null; then
+  echo "The group's load balancer target list differs from Terraform's settings." >&2
+  exit 1
+fi
+
+
 drain_candidate
 stop_candidate
 terminate_candidate

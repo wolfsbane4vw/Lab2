@@ -81,12 +81,11 @@ resource "aws_security_group" "load_balancer" {
   vpc_id      = data.aws_vpc.default.id
 
   ingress {
-    description = "MariaDB from the Python test client"
-    from_port   = 3306
-    to_port     = 3306
-    protocol    = "tcp"
-    cidr_blocks = ["${aws_instance.test_client.public_ip}/32"]
-
+    description     = "MariaDB from the Python test client"
+    from_port       = 3306
+    to_port         = 3306
+    protocol        = "tcp"
+    security_groups = [aws_security_group.test_client.id]
   }
 
   egress {

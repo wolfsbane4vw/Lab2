@@ -6,7 +6,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 
 mode="${1:-installation}"
 expected_size="${2:-3}"
-asg_name="${3:-lab2-database}"
 
 excluded_id="${4:-}"
 
@@ -20,6 +19,7 @@ if [[ ! "$expected_size" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
+load_script_settings "${3:-}"
 nodes="$(discover_nodes "$asg_name")"
 
 # During scale-in, the stopped candidate still belongs to the ASG.

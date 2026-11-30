@@ -1,28 +1,39 @@
 # Lab2 — MariaDB Galera on AWS
 
-Terraform provisions a three-node Auto Scaling Group (ASG) from the Lab1 AMI, a Network Load Balancer (NLB), and an EC2 instance running a small Python database test client. CloudWatch simulated load triggers scale-out to five nodes; laptop scripts join new members and perform controlled scale-in to three.
+Three Galera servers start from an image with MariaDB already installed. An AWS test client checks database access through an internal load balancer.
 
 ## Deploy
 
-Requirements: Terraform `>= 1.5, < 2.0`, AWS CLI v2, Bash, OpenSSH, OpenSSL, and `jq`. No database client is needed on the laptop. Run commands from the project root.
+Run from the project root with Terraform `>= 1.5, < 2.0`, AWS CLI v2, Bash, OpenSSH, OpenSSL, and `jq`. The lab uses the default VPC.
 
-Copy `terraform/terraform.tfvars.example` to `terraform/terraform.tfvars` for first-time setup. Set the Lab1 AMI, region, and your public IPv4 `/32` in `ssh_cidr`. Keep existing keys and variable files when already configured. Default VPC subnets need internet access for package installation.
+Copy `terraform/terraform.tfvars.example` to `terraform/terraform.tfvars` on first setup and set `ssh_cidr` to your public IPv4 address followed by `/32`. Use the account and region where you built the Lab 1 image. If your profile or region differs from `taltech` or `eu-north-1`, update `aws_profile` and `aws_region` in `terraform.tfvars` and in the commands below.
 
 ```bash
-bash scripts/create-test-key.sh  # First-time key setup only.
-export AWS_PROFILE=taltech
 aws sso login --profile taltech
-bash scripts/validate.sh
+```
+
+Build with Packer if there’s no available `lab2-galera-*` image or you’ve changed the package versions. Packer finds the Lab 1 image by name. Use the same `ssh_cidr` as above.
+
+```bash
+packer init packer
+packer build -var 'aws_profile=taltech' -var 'aws_region=eu-north-1' \
+  -var 'ssh_cidr=YOUR_PUBLIC_IP/32' packer
+```
+
+Terraform selects the newest available Lab 2 image for new database servers. Review the plan for replacements if you have an older deployment.
+
+```bash
+bash scripts/create-test-key.sh  # First-time setup only.
 bash scripts/plan.sh
 # Review the plan before applying.
 terraform -chdir=terraform apply tfplan
 ```
 
-Launch-template changes affect future database instances, not existing ones. Startup blocks scheduled automatic package upgrades for this short-lived lab and waits for maintenance already running to finish. Explicit package installation remains enabled.
+The scripts read their AWS settings from `terraform -chdir=terraform output -json script_settings` after apply.
 
-## Initialize fresh instances
+## Initialize and test
 
-**Use `init` only for fresh instances, never to restart or recover an existing cluster.**
+Use `init` only on a fresh cluster.
 
 ```bash
 bash scripts/nodes/check-nodes.sh installation
@@ -32,42 +43,12 @@ bash scripts/nodes/setup-client.sh
 bash scripts/nodes/test-load-balancer.sh
 ```
 
-Wait and repeat installation checks if instances are still starting. Initialization bootstraps one member, joins the others, and enables MariaDB startup at boot after verification. Account setup creates the replicated, SELECT-only `lab2_client` account; repeat it after rebuilding the cluster. New joining members inherit the account.
+## Scaling
 
-## Scaling demo
+Start with three healthy servers and stop any separate watcher or load publisher. Run `bash scripts/demo-scaling.sh` to scale from three to five and back, checking replication and database access at both sizes.
 
-Start with three healthy members. Stop any separate watcher or load publisher first.
+Outside the demo, run `bash scripts/nodes/watch-cluster.sh` on an awake laptop with a valid AWS login. It keeps polling through a server failure and joins the replacement. Stop it before manual joining or running `bash scripts/nodes/scale-in.sh`. Scale-in removes one server at a time and requires the alarm to be `OK`. Both join and scale-in refresh the saved addresses that MariaDB uses at startup.
 
-```bash
-bash scripts/demo-scaling.sh
-```
+## Cleanup
 
-Enter the client password once at the beginning. The script publishes high load, waits for AWS to launch five instances, joins fresh nodes, and tests replication and NLB access. It then publishes low load, waits for the alarm to clear, safely removes two nodes, and repeats the tests at three members. It waits for Galera checks before each removal and stops on failures.
-
-Scale-out uses the CloudWatch alarm and ASG policy. Scale-in is coordinated by the laptop, one node at a time: drain NLB connections, stop MariaDB, verify survivors, then terminate the instance and reduce desired capacity. Do not reduce desired capacity directly for scale-in.
-
-## Checks and standalone watcher
-
-```bash
-bash scripts/nodes/check-nodes.sh cluster 3  # Use 5 for five members.
-bash scripts/nodes/test-replication.sh
-bash scripts/nodes/test-load-balancer.sh
-```
-
-Cluster checks require matching membership counts and UUIDs plus Primary/Synced/ready/connected status. Replication tests retain their test rows. The NLB test runs Python on the AWS client instance; it verifies SQL access through the NLB, not distribution across every node. NLB health checks use the HTTP Galera readiness endpoint on port 9200; database traffic uses TCP 3306.
-
-Outside the demo, use `bash scripts/nodes/watch-cluster.sh` to detect and join new instances. It waits for SSH, cloud-init, and Galera readiness. Keep one watcher running, the laptop awake, and the AWS login valid. Stop it before manual joining or scale-in. `bash scripts/nodes/scale-in.sh` removes one node per successful run, down to three, after the high-load alarm has cleared.
-
-The watcher runs on the laptop because student IAM permissions prevent our AWS-hosted discovery approach and creation of a dedicated IAM user. It uses the laptop's existing AWS login and SSH key; no personal AWS credentials are copied to nodes. Existing databases continue running without the watcher, but fresh instances need it or an explicit join command to join the cluster.
-
-## Limits and cleanup
-
-Durable backups and automated full-outage recovery are not implemented. If a script fails, inspect the cluster before retrying; a scale-in candidate may already be drained or stopped. Never use `init` for recovery.
-
-Stop the demo, watcher, and load publishers before cleanup:
-
-```bash
-terraform -chdir=terraform destroy
-```
-
-Destroy removes the database instances and their data. Keep state and SSH keys until cleanup succeeds. Earlier IAM resources removed from state may still require teacher-assisted cleanup; Terraform destroy will not remove them.
+Stop any running demo, watcher, or load publisher. Run `terraform -chdir=terraform destroy` to remove the lab infrastructure and database data.

@@ -1,7 +1,8 @@
 resource "aws_lb" "database" {
-  name               = "${var.project_name}-nlb"
-  internal           = false
-  load_balancer_type = "network"
+  name                             = "${var.project_name}-nlb"
+  internal                         = true
+  load_balancer_type               = "network"
+  enable_cross_zone_load_balancing = true
 
   subnets         = sort(data.aws_subnets.default.ids)
   security_groups = [aws_security_group.load_balancer.id]

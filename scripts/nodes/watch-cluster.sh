@@ -3,14 +3,8 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 
-asg_name="${1:-lab2-database}"
+load_script_settings "${1:-}"
 previous_ids=""
-
-aws_options=(
-  --profile "${AWS_PROFILE:-taltech}"
-  --region "${AWS_REGION:-${AWS_DEFAULT_REGION:-eu-north-1}}"
-  --no-cli-pager
-)
 
 echo "Watching $asg_name. Keep this laptop awake."
 echo "AWS launches and terminates instances; this watcher joins fresh nodes."
@@ -18,11 +12,18 @@ echo "Press Ctrl+C to stop."
 
 while true; do
   if ! nodes="$(discover_nodes "$asg_name")"; then
-    echo "Discovery failed. Check your AWS login and restart the watcher." >&2
-    exit 1
+    echo "Node discovery failed. Check your AWS login. Retrying in 30 seconds." >&2
+    sleep 30
+    continue
   fi
 
-  require_nodes "$nodes" 3
+  discovered_size="$(jq 'length' <<< "$nodes")"
+  if (( discovered_size < 3 )); then
+    echo "Only $discovered_size running nodes. Waiting for replacement capacity."
+    sleep 30
+    continue
+  fi
+
   current_ids="$(jq -r '.[].instance_id' <<< "$nodes")"
 
   if [[ "$current_ids" != "$previous_ids" ]]; then
@@ -50,16 +51,18 @@ while true; do
       fi
     fi
 
-    group="$(
-      aws autoscaling describe-auto-scaling-groups \
-        "${aws_options[@]}" \
-        --auto-scaling-group-names "$asg_name" \
-        --query 'AutoScalingGroups[0]' \
-        --output json
-    )"
+     if ! group="$(
+       aws autoscaling describe-auto-scaling-groups \
+         "${aws_options[@]}" \
+         --auto-scaling-group-names "$asg_name" \
+         --query 'AutoScalingGroups[0]' \
+         --output json
+     )" || ! desired_size="$(jq -er '.DesiredCapacity | numbers' <<< "$group")"; then
+       echo "Could not read the Auto Scaling Group. Retrying in 30 seconds." >&2
+       sleep 30
+       continue
+     fi
 
-    desired_size="$(jq -er '.DesiredCapacity' <<< "$group")"
-    discovered_size="$(jq 'length' <<< "$nodes")"
 
     transitioning="$(
       jq '[.Instances[] |
@@ -75,9 +78,9 @@ while true; do
     echo "Checking existing members and joining fresh nodes..."
 
     if ! bash "$project_dir/scripts/nodes/cluster.sh" join "$asg_name"; then
-      echo "Joining or verification failed. Stopping for inspection." >&2
-      echo "Do not run init to recover the cluster." >&2
-      exit 1
+      echo "Joining or verification failed. Retrying in 30 seconds." >&2
+      sleep 30
+      continue
     fi
 
     previous_ids="$current_ids"

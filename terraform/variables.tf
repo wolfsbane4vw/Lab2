@@ -4,6 +4,12 @@ variable "aws_region" {
   default     = "eu-north-1"
 }
 
+variable "aws_profile" {
+  description = "AWS CLI profile used for this lab."
+  type        = string
+  default     = "taltech"
+}
+
 variable "project_name" {
   description = "Prefix and Project tag for Lab2 resources."
   type        = string
@@ -12,16 +18,6 @@ variable "project_name" {
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{1,19}$", var.project_name))
     error_message = "Use 2-20 lowercase letters, numbers or hyphens, starting with a letter."
-  }
-}
-
-variable "ami_id" {
-  description = "Base AMI built in Lab1."
-  type        = string
-
-  validation {
-    condition     = can(regex("^ami-([0-9a-f]{8}|[0-9a-f]{17})$", var.ami_id))
-    error_message = "Set ami_id to a valid AMI ID from Lab1's Packer build."
   }
 }
 

@@ -9,16 +9,38 @@ ssh_options=(
   -o StrictHostKeyChecking=accept-new
 )
 
+load_script_settings() {
+  local settings aws_profile aws_region
+
+  if ! settings="$(terraform -chdir="$project_dir/terraform" output -json script_settings)"; then
+    echo "Could not read script_settings. Apply the Terraform plan first." >&2
+    return 1
+  fi
+
+  aws_profile="$(jq -er '.aws_profile' <<< "$settings")" || return 1
+  aws_region="$(jq -er '.aws_region' <<< "$settings")" || return 1
+  asg_name="$(jq -er '.asg_name' <<< "$settings")" || return 1
+  alarm_name="$(jq -er '.alarm_name' <<< "$settings")" || return 1
+  target_group_arn="$(jq -er '.target_group_arn' <<< "$settings")" || return 1
+
+  if [[ -n "${1:-}" && "$1" != "$asg_name" ]]; then
+    echo "The requested group differs from Terraform's group: $asg_name" >&2
+    return 1
+  fi
+
+  aws_options=(--profile "$aws_profile" --region "$aws_region" --no-cli-pager)
+}
+
 discover_nodes() {
-  local asg_name="${1:-lab2-database}"
+  load_script_settings "${1:-}" || return 1
+
   aws ec2 describe-instances \
-    --profile "${AWS_PROFILE:-taltech}" \
-    --region "${AWS_REGION:-${AWS_DEFAULT_REGION:-eu-north-1}}" \
+    "${aws_options[@]}" \
     --filters \
       "Name=tag:aws:autoscaling:groupName,Values=$asg_name" \
       "Name=instance-state-name,Values=running" \
     --query 'Reservations[].Instances[].{instance_id:InstanceId,private_ip:PrivateIpAddress,public_ip:PublicIpAddress}' \
-    --output json --no-cli-pager |
+    --output json |
     jq -e '
       if type == "array" and all(.[];
         (.instance_id | type == "string" and length > 0) and
@@ -50,6 +72,33 @@ ssh_script() {
   local ip="$1"
   shift
   ssh "${ssh_options[@]}" "ubuntu@$ip" 'sudo -n bash -s --' "$@"
+}
+
+refresh_node_peers() {
+  local ip="$1"
+  local peers="$2"
+
+  ssh_script "$ip" "$peers" <<'REMOTE'
+    set -euo pipefail
+
+    config=/etc/mysql/mariadb.conf.d/90-galera-node.cnf
+
+    if [[ -z "$1" ]] || ! grep -q '^wsrep_cluster_address=' "$config"; then
+      echo "Cannot refresh peers: peer list or Galera configuration is missing." >&2
+      exit 1
+    fi
+
+    updated="$(mktemp "${config}.XXXXXX")"
+    trap 'rm -f "$updated"' EXIT
+
+    sed "s|^wsrep_cluster_address=.*|wsrep_cluster_address=gcomm://$1|" \
+      "$config" > "$updated"
+
+    if ! cmp -s "$config" "$updated"; then
+      chmod --reference="$config" "$updated"
+      mv "$updated" "$config"
+    fi
+REMOTE
 }
 
 # SQL is constructed internally by the callers, not accepted from external input.
@@ -100,4 +149,3 @@ for package in mariadb-server mariadb-backup galera-4 rsync; do
 done
 REMOTE
 }
-

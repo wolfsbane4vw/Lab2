@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export DEBIAN_FRONTEND=noninteractive
 
 # Keep automatic package maintenance out of this short-lived lab demo.
 # Stop timers only: an upgrade already running must finish normally.
@@ -24,10 +23,6 @@ for unit in apt-daily.service apt-daily-upgrade.service; do
     sleep 10
   done
 done
-
-apt-get update
-apt-get -o DPkg::Lock::Timeout=600 install -y mariadb-server mariadb-backup galera-4 rsync python3
-systemctl disable --now mariadb
 
 # Galera is enabled only after the coordinator supplies actual peer addresses.
 cat > /etc/mysql/mariadb.conf.d/60-galera.cnf <<'GALERA_CONFIG'

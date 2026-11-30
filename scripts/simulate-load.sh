@@ -2,10 +2,9 @@
 set -euo pipefail
 trap 'exit 0' INT TERM
 
-mode="${1:-}"
-asg_name="${2:-lab2-database}"
-alarm_name="${asg_name%-database}-simulated-load-high"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/nodes.sh"
 
+mode="${1:-}"
 case "$mode" in
   high) value=100 ;;
   low)  value=0 ;;
@@ -15,11 +14,13 @@ case "$mode" in
     ;;
 esac
 
-aws_options=(
-  --profile "${AWS_PROFILE:-taltech}"
-  --region "${AWS_REGION:-${AWS_DEFAULT_REGION:-eu-north-1}}"
-  --no-cli-pager
-)
+load_script_settings
+
+if [[ -n "${2:-}" && "$2" != "$asg_name" ]]; then
+  echo "The requested group differs from Terraform's group: $asg_name" >&2
+  exit 1
+fi
+
 
 echo "Publishing $mode simulated load every 30 seconds."
 echo "Press Ctrl+C to stop."

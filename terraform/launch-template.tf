@@ -1,6 +1,6 @@
 resource "aws_launch_template" "database" {
   name_prefix   = "${var.project_name}-database-"
-  image_id      = data.aws_ami.lab1.id
+  image_id      = data.aws_ami.lab2_database.id
   instance_type = var.instance_type
   key_name      = aws_key_pair.database.key_name
 
@@ -18,6 +18,10 @@ resource "aws_launch_template" "database" {
     )
   }))
 
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
 
   network_interfaces {
     associate_public_ip_address = true

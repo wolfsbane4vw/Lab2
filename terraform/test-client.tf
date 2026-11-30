@@ -7,6 +7,11 @@ resource "aws_instance" "test_client" {
   associate_public_ip_address = true
   vpc_security_group_ids      = [aws_security_group.test_client.id]
 
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
   user_data = templatefile(
     "${path.module}/templates/test-client-user-data.sh.tftpl",
     {

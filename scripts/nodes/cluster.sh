@@ -4,12 +4,12 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 
 action="${1:-}"
-asg_name="${2:-lab2-database}"
 if [[ "$action" != "init" && "$action" != "join" ]]; then
   echo "Usage: bash cluster.sh init|join [asg-name]" >&2
   exit 1
 fi
 
+load_script_settings "${2:-}"
 nodes="$(discover_nodes "$asg_name")"
 require_nodes "$nodes" 3
 node_ips="$(jq -r '.[].public_ip' <<< "$nodes")"
@@ -151,10 +151,17 @@ done <<< "$rows"
 
 bash "$project_dir/scripts/nodes/check-nodes.sh" cluster "$(jq 'length' <<< "$nodes")" "$asg_name"
 
-echo "Enabling MariaDB startup at boot on verified cluster members..."
+if ! verified_nodes="$(discover_nodes "$asg_name")" ||
+   [[ "$verified_nodes" != "$nodes" ]]; then
+  echo "Cluster membership changed during verification. Retry before updating peers." >&2
+  exit 1
+fi
+
+echo "Refreshing Galera peers and enabling MariaDB startup at boot..."
 
 while IFS= read -r ip; do
+  refresh_node_peers "$ip" "$seed_ips"
   ssh_node "$ip" sudo -n systemctl enable mariadb
 done <<< "$node_ips"
 
-echo "MariaDB startup enabled."
+echo "Galera peer lists refreshed and MariaDB startup enabled."

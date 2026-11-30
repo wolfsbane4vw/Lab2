@@ -3,16 +3,15 @@ set -euo pipefail
 # Keep the prompted database password out of shell tracing.
 set +x
 
-project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-asg_name="${1:-lab2-database}"
-alarm_name="${asg_name%-database}-simulated-load-high"
-load_pid=""
+source "$(dirname "${BASH_SOURCE[0]}")/lib/nodes.sh"
+load_script_settings
 
-aws_options=(
-  --profile "${AWS_PROFILE:-taltech}"
-  --region "${AWS_REGION:-${AWS_DEFAULT_REGION:-eu-north-1}}"
-  --no-cli-pager
-)
+if [[ -n "${1:-}" && "$1" != "$asg_name" ]]; then
+  echo "The requested group differs from Terraform's group: $asg_name" >&2
+  exit 1
+fi
+
+load_pid=""
 
 stop_load() {
   if [[ -n "$load_pid" ]]; then
