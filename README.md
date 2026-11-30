@@ -2,6 +2,48 @@
 
 Three Galera servers start from an image with MariaDB already installed. An AWS test client checks database access through an internal load balancer.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    laptop["Operator laptop<br/>Terraform, watcher, scaling scripts"]
+
+    subgraph region["AWS region"]
+        base_ami["Lab 1 base AMI"]
+        database_ami["Lab 2 database AMI"]
+        alarm["CloudWatch alarm<br/>Simulated load ≥ 70%"]
+        asg["EC2 Auto Scaling group<br/>Starts at 3, scales to 5"]
+
+        subgraph vpc["Default AWS VPC"]
+            client["EC2 test client<br/>Public IP, Python SQL client, SSH jump host"]
+            nlb["Internal Network Load Balancer"]
+
+            subgraph galera["MariaDB Galera cluster · no public IPs"]
+                db1["DB node 1"] <-->|Galera replication| db2["DB node 2"]
+                db2 <--> db3["DB node 3"]
+                db3 <--> db1
+            end
+
+            client -->|SQL · TCP 3306| nlb
+            nlb -->|SQL · TCP 3306| galera
+            nlb -.->|HTTP /ready · port 9200| galera
+            client -.->|SSH jump · TCP 22| galera
+        end
+
+        base_ami -.->|Test client image| client
+        base_ami -.->|Packer adds pinned MariaDB and Galera| database_ami
+        database_ami -.->|Database launch template| asg
+        alarm -->|Requests 5 instances| asg
+        asg -->|Launches and replaces instances| galera
+    end
+
+    laptop -.->|SSH · TCP 22 · operator IP only| client
+    laptop -.->|Publishes simulated load| alarm
+    laptop -.->|Requests scale-in when alarm is OK| asg
+```
+
+The diagram shows the three starting database nodes. The watcher or scaling script joins new instances to Galera over SSH through the test client. Controlled scale-in removes one node at a time.
+
 ## Setup
 
 Run from the project root with Terraform `>= 1.5, < 2.0`, AWS CLI v2, Bash, OpenSSH, OpenSSL, `curl`, and `jq`. Use the account and region where you built the Lab 1 image.
