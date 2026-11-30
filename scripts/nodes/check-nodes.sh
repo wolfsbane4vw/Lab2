@@ -47,7 +47,7 @@ if [[ "$mode" == "cluster" ]]; then
   fi
 fi
 
-node_ips="$(jq -r '.[].public_ip' <<< "$nodes")"
+node_ips="$(jq -r '.[].ssh_target' <<< "$nodes")"
 
 failed=0
 checked=0

@@ -39,16 +39,19 @@ discover_nodes() {
     --filters \
       "Name=tag:aws:autoscaling:groupName,Values=$asg_name" \
       "Name=instance-state-name,Values=running" \
-    --query 'Reservations[].Instances[].{instance_id:InstanceId,private_ip:PrivateIpAddress,public_ip:PublicIpAddress}' \
-    --output json |
-    jq -e '
-      if type == "array" and all(.[];
-        (.instance_id | type == "string" and length > 0) and
-        (.private_ip | type == "string" and length > 0) and
-        (.public_ip | type == "string" and length > 0)
-      ) then sort_by(.instance_id)
-      else error("Discovery requires instance IDs and private/public IPs")
-      end'
+      --query 'Reservations[].Instances[].{instance_id:InstanceId,private_ip:PrivateIpAddress}' \
+      --output json |
+      jq -e '
+        if type == "array" and all(.[];
+          (.instance_id | type == "string" and length > 0) and
+          (.private_ip | type == "string" and length > 0)
+          ) then
+            sort_by(.instance_id) |
+            map(. + {ssh_target: (.instance_id + "@" + .private_ip)})
+
+        else error("Discovery requires instance IDs and private IPs")
+        end'
+
 }
 
 require_nodes() {
@@ -60,18 +63,40 @@ require_nodes() {
   fi
 }
 
-# Commands must not consume the caller's loop input.
-ssh_node() {
-  local ip="$1"
-  shift
-  ssh -n "${ssh_options[@]}" "ubuntu@$ip" "$@"
+ssh_through_test_client() {
+  local target="$1" input_flag="$2"
+  shift 2
+
+  local ip="${target#*@}"
+  local host_key_name="${target%@*}"
+  local client_ip proxy_command
+
+  if ! client_ip="$(terraform -chdir="$project_dir/terraform" output -raw test_client_public_ip)" ||
+     [[ -z "$client_ip" ]]; then
+    echo "Could not read the test client's public IP from Terraform." >&2
+    return 1
+  fi
+
+  printf -v proxy_command '%q ' \
+    ssh "${ssh_options[@]}" -W '%h:%p' "ubuntu@$client_ip"
+
+  ssh "$input_flag" "${ssh_options[@]}" \
+    -o "HostKeyAlias=$host_key_name" \
+    -o "ProxyCommand=$proxy_command" "ubuntu@$ip" "$@"
 }
 
-# Remote scripts intentionally arrive through stdin, so no SSH -n here.
-ssh_script() {
-  local ip="$1"
+# Commands must not consume the caller's loop input.
+ssh_node() {
+  local target="$1"
   shift
-  ssh "${ssh_options[@]}" "ubuntu@$ip" 'sudo -n bash -s --' "$@"
+  ssh_through_test_client "$target" -n "$@"
+}
+
+# Remote scripts need SSH to pass their input through.
+ssh_script() {
+  local target="$1"
+  shift
+  ssh_through_test_client "$target" -T 'sudo -n bash -s --' "$@"
 }
 
 refresh_node_peers() {
@@ -108,6 +133,10 @@ ssh_sql() {
   ssh_node "$ip" "sudo -n timeout 15 mariadb --batch --skip-column-names --execute=\"$sql\""
 }
 
+ensure_readiness_account() {
+  ssh_sql "$1" \
+    "CREATE USER IF NOT EXISTS 'lab2_health'@'localhost' IDENTIFIED VIA unix_socket;"
+}
 
 wait_for_ssh() {
   local ip="$1"
@@ -130,7 +159,7 @@ wait_for_ssh() {
 
 wait_for_installation() {
   local ip="$1"
-  echo "Waiting for installation on $ip..."
+  echo "Waiting for startup to finish on $ip, then checking preinstalled packages..."
 
   ssh_script "$ip" <<'REMOTE'
 set -euo pipefail

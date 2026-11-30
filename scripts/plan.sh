@@ -11,5 +11,6 @@ project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 terraform -chdir="$project_dir/terraform" init -input=false
 terraform -chdir="$project_dir/terraform" validate
-terraform -chdir="$project_dir/terraform" plan -input=false -out=tfplan "$@"
+terraform -chdir="$project_dir/terraform" plan \
+  -input=false -out="${LAB2_PLAN_PATH:-tfplan}" "$@"
 

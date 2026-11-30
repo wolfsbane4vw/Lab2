@@ -8,21 +8,6 @@ output "base_ami" {
   }
 }
 
-data "aws_instances" "database" {
-  instance_state_names = ["running"]
-
-  filter {
-    name   = "tag:aws:autoscaling:groupName"
-    values = [aws_autoscaling_group.database.name]
-  }
-  depends_on = [aws_autoscaling_group.database]
-}
-
-output "database_public_ips" {
-  description = "Public IP addresses of running database ASG instances"
-  value       = data.aws_instances.database.public_ips
-}
-
 output "database_endpoint" {
   description = "NLB hostname for MariaDB connections on port 3306"
   value       = aws_lb.database.dns_name

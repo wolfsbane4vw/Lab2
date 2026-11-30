@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+User=lab2_health
 ExecStart=/usr/bin/python3 /opt/lab2/galera_readiness.py
 Restart=on-failure
 RestartSec=5

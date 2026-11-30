@@ -16,7 +16,11 @@ service_data="$(
     tr -d '\n'
 )"
 
-node_ips="$(jq -r '.[].public_ip' <<< "$nodes")"
+node_ips="$(jq -r '.[].ssh_target' <<< "$nodes")"
+readiness_target="$(jq -r '.[0].ssh_target' <<< "$nodes")"
+
+wait_for_ssh "$readiness_target"
+ensure_readiness_account "$readiness_target"
 
 while IFS= read -r ip; do
   echo "Installing readiness service on $ip..."
@@ -40,6 +44,10 @@ printf '%s' "$2" | base64 --decode \
 chmod 0644 \
   /opt/lab2/galera_readiness.py \
   /etc/systemd/system/galera-readiness.service
+
+if ! id lab2_health >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin lab2_health
+fi
 
 systemctl daemon-reload
 systemctl enable galera-readiness.service

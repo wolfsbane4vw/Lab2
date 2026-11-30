@@ -3,6 +3,8 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 
+recovery_stage=""
+
 load_script_settings "${1:-}"
 
 require_alarm_ok() {
@@ -22,6 +24,41 @@ require_alarm_ok() {
     return 1
   fi
 }
+
+restore_candidate() {
+  local start_mariadb="$1"
+
+  if [[ "$start_mariadb" == "true" ]]; then
+    if ! ssh_node "$candidate_ip" \
+      sudo -n timeout 180 systemctl start mariadb; then
+      echo "Could not start MariaDB on $candidate_id." >&2
+      return 1
+    fi
+  fi
+
+  if ! aws elbv2 register-targets \
+    "${aws_options[@]}" \
+    --target-group-arn "$target_group_arn" \
+    --targets "Id=$candidate_id,Port=3306"; then
+    echo "Could not put $candidate_id back in the load balancer." >&2
+    return 1
+  fi
+
+  echo "Put $candidate_id back in the load balancer."
+}
+
+restore_on_exit() {
+  local status="$1"
+
+  if (( status != 0 )); then
+    case "$recovery_stage" in
+      draining) restore_candidate false || true ;;
+      stopping) restore_candidate true || true ;;
+    esac
+  fi
+}
+
+trap 'restore_on_exit "$?"' EXIT
 
 drain_candidate() {
   local health
@@ -49,6 +86,7 @@ drain_candidate() {
   require_alarm_ok || return 1
   echo "Draining NLB connections from $candidate_id..."
 
+  recovery_stage=draining
   aws elbv2 deregister-targets \
     "${aws_options[@]}" \
     --target-group-arn "$target_group_arn" \
@@ -75,7 +113,7 @@ stop_candidate() {
 
   candidate_ip="$(
     jq -er --arg id "$candidate_id" '
-      .[] | select(.instance_id == $id) | .public_ip
+      .[] | select(.instance_id == $id) | .ssh_target
     ' <<< "$nodes"
   )"
 
@@ -83,19 +121,11 @@ stop_candidate() {
   bash "$project_dir/scripts/nodes/check-nodes.sh" \
     cluster "$current_size" "$asg_name"
 
-  if ! require_alarm_ok; then
-    if aws elbv2 register-targets \
-      "${aws_options[@]}" \
-      --target-group-arn "$target_group_arn" \
-      --targets "Id=$candidate_id,Port=3306"; then
-      echo "Re-registered $candidate_id with the load balancer."
-    else
-      echo "Could not re-register $candidate_id. Check the target group." >&2
-    fi
-    return 1
-  fi
+    require_alarm_ok || return 1
 
   echo "Stopping MariaDB on $candidate_id..."
+
+  recovery_stage=stopping
 
   ssh_node "$candidate_ip" \
     sudo -n timeout 180 systemctl stop mariadb
@@ -144,21 +174,11 @@ terminate_candidate() {
     return 1
   fi
 
-  if ! require_alarm_ok; then
-    if ssh_node "$candidate_ip" \
-      sudo -n timeout 180 systemctl start mariadb &&
-      aws elbv2 register-targets \
-        "${aws_options[@]}" \
-        --target-group-arn "$target_group_arn" \
-        --targets "Id=$candidate_id,Port=3306"; then
-      echo "Started MariaDB and re-registered $candidate_id."
-    else
-      echo "Could not restore $candidate_id. Check MariaDB and the target group." >&2
-    fi
-    return 1
-  fi
+  require_alarm_ok || return 1
 
   echo "Terminating $candidate_id and reducing capacity to $remaining_size..."
+
+  recovery_stage=""
 
   aws autoscaling terminate-instance-in-auto-scaling-group \
     "${aws_options[@]}" \
@@ -183,7 +203,7 @@ terminate_candidate() {
   fi
 
   peer_ips="$(jq -r 'map(.private_ip) | join(",")' <<< "$survivors")"
-  survivor_ips="$(jq -r '.[].public_ip' <<< "$survivors")"
+  survivor_ips="$(jq -r '.[].ssh_target' <<< "$survivors")"
 
   while IFS= read -r ip; do
     refresh_node_peers "$ip" "$peer_ips"

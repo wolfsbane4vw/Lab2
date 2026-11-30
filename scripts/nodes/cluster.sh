@@ -4,22 +4,22 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 
 action="${1:-}"
-if [[ "$action" != "init" && "$action" != "join" ]]; then
-  echo "Usage: bash cluster.sh init|join [asg-name]" >&2
+if [[ "$action" != "init" && "$action" != "join" && "$action" != "resume" ]]; then
+  echo "Usage: bash cluster.sh init|join|resume [asg-name]" >&2
   exit 1
 fi
 
 load_script_settings "${2:-}"
 nodes="$(discover_nodes "$asg_name")"
 require_nodes "$nodes" 3
-node_ips="$(jq -r '.[].public_ip' <<< "$nodes")"
+node_ips="$(jq -r '.[].ssh_target' <<< "$nodes")"
 
 while IFS= read -r ip; do
   wait_for_ssh "$ip"
   wait_for_installation "$ip"
 done <<< "$node_ips"
 
-rows="$(jq -r '.[] | [.instance_id, .private_ip, .public_ip] | @tsv' <<< "$nodes")"
+rows="$(jq -r '.[] | [.instance_id, .ssh_target] | @tsv' <<< "$nodes")"
 seed_ips="$(jq -r 'map(.private_ip) | join(",")' <<< "$nodes")"
 
 # Check every initial node before changing any node. Existing data needs recovery.
@@ -40,8 +40,9 @@ REMOTE
 }
 
 configure_node() {
-  local ip="$1" node_id="$2" private_ip="$3"
-  ssh_script "$ip" "$node_id" "$private_ip" "$seed_ips" <<'REMOTE'
+    local node_id="$1" ssh_target="$2"
+    local private_ip="${ssh_target#*@}"
+    ssh_script "$ssh_target" "$node_id" "$private_ip" "$seed_ips" <<'REMOTE'
 set -euo pipefail
 if systemctl is-active --quiet mariadb; then
   echo "Refusing to overwrite a running node's configuration." >&2
@@ -85,18 +86,28 @@ wait_ready() {
   return 1
 }
 
+if [[ "$action" == "resume" ]]; then
+  action="init"
+  while IFS= read -r ip; do
+    if node_ready "$ip" 2>/dev/null; then
+      action="join"
+      break
+    fi
+  done <<< "$node_ips"
+fi
+
 if [[ "$action" == "init" ]]; then
-  while IFS=$'\t' read -r node_id private_ip public_ip; do
+  while IFS=$'\t' read  -r node_id ssh_target; do
     echo "Checking fresh node $node_id"
-    check_fresh "$public_ip"
+    check_fresh "$ssh_target"
   done <<< "$rows"
 
-  while IFS=$'\t' read -r node_id private_ip public_ip; do
+  while IFS=$'\t' read -r node_id ssh_target; do
     echo "Configuring $node_id"
-    configure_node "$public_ip" "$node_id" "$private_ip"
+    configure_node "$node_id" "$ssh_target"
   done <<< "$rows"
 
-  first_ip="$(jq -r '.[0].public_ip' <<< "$nodes")"
+  first_ip="$(jq -r '.[0].ssh_target' <<< "$nodes")"
   echo "Bootstrapping once on $first_ip"
   check_fresh "$first_ip"
   ssh_node "$first_ip" sudo -n galera_new_cluster
@@ -104,8 +115,8 @@ if [[ "$action" == "init" ]]; then
 else
   # Joining never bootstraps. Require a healthy existing cluster first.
   primary_found=false
-  while IFS=$'\t' read -r node_id private_ip public_ip; do
-    if node_ready "$public_ip" 2>/dev/null; then
+  while IFS=$'\t' read -r node_id ssh_target; do
+    if node_ready "$ssh_target" 2>/dev/null; then
       primary_found=true
       break
     fi
@@ -116,9 +127,9 @@ else
   fi
 fi
 
-while IFS=$'\t' read -r node_id private_ip public_ip; do
+while IFS=$'\t' read -r node_id ssh_target; do
   if [[ "$action" == "join" ]]; then
-    if service_state="$(ssh_node "$public_ip" systemctl is-active mariadb)"; then
+    if service_state="$(ssh_node "$ssh_target" systemctl is-active mariadb)"; then
       if [[ "$service_state" != "active" ]]; then
         echo "Unexpected MariaDB state on $node_id: $service_state" >&2
         exit 1
@@ -135,17 +146,17 @@ while IFS=$'\t' read -r node_id private_ip public_ip; do
       fi
 
       echo "Checking whether stopped node $node_id is fresh..."
-      check_fresh "$public_ip"
+      check_fresh "$ssh_target"
 
       echo "Joining fresh node $node_id to the existing cluster..."
-      configure_node "$public_ip" "$node_id" "$private_ip"
+      configure_node "$node_id" "$ssh_target"
     fi
   fi
 
-  ssh_node "$public_ip" sudo -n systemctl start mariadb
+  ssh_node "$ssh_target" sudo -n systemctl start mariadb
 
   echo "Waiting for Galera readiness on $node_id..."
-  wait_ready "$public_ip"
+  wait_ready "$ssh_target"
   echo "Node $node_id is Primary, Synced, ready and connected."
 done <<< "$rows"
 
@@ -157,11 +168,18 @@ if ! verified_nodes="$(discover_nodes "$asg_name")" ||
   exit 1
 fi
 
-echo "Refreshing Galera peers and enabling MariaDB startup at boot..."
+echo "Checking saved Galera peer addresses and MariaDB startup settings..."
 
 while IFS= read -r ip; do
   refresh_node_peers "$ip" "$seed_ips"
-  ssh_node "$ip" sudo -n systemctl enable mariadb
+  ssh_node "$ip" '
+    if [ "$(systemctl is-enabled mariadb)" != enabled ]; then
+      sudo -n systemctl enable mariadb
+    fi
+  '
 done <<< "$node_ips"
 
-echo "Galera peer lists refreshed and MariaDB startup enabled."
+readiness_target="$(jq -r '.[0].ssh_target' <<< "$nodes")"
+ensure_readiness_account "$readiness_target"
+
+echo "Galera peer addresses are up to date. MariaDB is set to start at boot."

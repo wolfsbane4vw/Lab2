@@ -28,7 +28,7 @@ def database_ready():
                 "--no-defaults",
                 "--protocol=socket",
                 "--socket=/var/run/mysqld/mysqld.sock",
-                "--user=root",
+                "--user=lab2_health",
                 "--batch",
                 "--skip-column-names",
                 f"--execute={SQL}",

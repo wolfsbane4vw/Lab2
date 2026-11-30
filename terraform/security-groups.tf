@@ -4,11 +4,11 @@ resource "aws_security_group" "database" {
   vpc_id      = data.aws_vpc.default.id
 
   ingress {
-    description = "SSH from my IP"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = [var.ssh_cidr]
+    description     = "SSH from the test client"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.test_client.id]
   }
 
   ingress {

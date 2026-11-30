@@ -43,5 +43,9 @@ chmod 0644 \
   /opt/lab2/galera_readiness.py \
   /etc/systemd/system/galera-readiness.service
 
+if ! id lab2_health >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin lab2_health
+fi
+
 systemctl daemon-reload
 systemctl enable --now galera-readiness.service

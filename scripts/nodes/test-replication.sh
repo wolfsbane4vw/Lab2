@@ -6,7 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/nodes.sh"
 nodes="$(discover_nodes "${1:-}")"
 require_nodes "$nodes" 3
 
-writer_ip="$(jq -r 'sort_by(.instance_id) | .[0].public_ip' <<< "$nodes")"
+writer_ip="$(jq -r 'sort_by(.instance_id) | .[0].ssh_target' <<< "$nodes")"
 run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM"
 expected_message="hello-from-lab2"
 
@@ -33,7 +33,7 @@ FROM lab2_replication_test.checks
 WHERE run_id = '$run_id';
 "
 
-node_ips="$(jq -r '.[].public_ip' <<< "$nodes")"
+node_ips="$(jq -r '.[].ssh_target' <<< "$nodes")"
 failed=0
 checked=0
 
